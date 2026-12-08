@@ -113,7 +113,9 @@ const AdminListenerPage: React.FC = () => {
                     />
                 )}
 
-                {activeTab === "certificates" && <ListenerCertificatesTab />}
+                {activeTab === "certificates" && (
+                    <ListenerCertificatesTab key={user.id} listener={user} programs={programs} />
+                )}
 
                 {activeTab === "messages" && (
                     <ListenerMessagesTab userId={user.id} />

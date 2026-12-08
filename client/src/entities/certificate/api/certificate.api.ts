@@ -1,7 +1,7 @@
 // entities/certificate/api/certificate.api.ts
 
 import { $authHost } from "../../../shared/api/axios";
-import type { Certificate, CertificateStatus } from "../model/types";
+import type { Certificate, CertificateStatus } from "../model/type";
 
 
 // 📌 Получить все

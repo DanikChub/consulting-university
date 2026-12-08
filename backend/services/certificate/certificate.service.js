@@ -17,11 +17,15 @@ class CertificateService {
     async createCertificate(enrollmentId) {
         return sequelize.transaction(async transaction => {
             const enrollment = await lockEnrollment(enrollmentId, transaction);
+            if (enrollment.status !== "completed") {
+                throw ApiError.conflict("Диплом можно выдать только после завершения программы");
+            }
+
             const program = await Program.findByPk(enrollment.programId, { transaction });
 
             if (!program) throw ApiError.notFound("Программа не найдена");
 
-            return ensureCertificate(enrollment, program, transaction, "pending_contact");
+            return ensureCertificate(enrollment, program, transaction, "waiting_issue_date");
         });
     }
 
