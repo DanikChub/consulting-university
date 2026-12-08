@@ -7,7 +7,7 @@ import UserContainer from '../../../components/ui/UserContainer';
 import LoadingAlert from '../../../components/ui/LoadingAlert';
 import { Context } from '../../../index';
 import { getOneProgram } from '../../../entities/program/api/program.api';
-import { setUserProfileImg } from '../../../entities/user/api/user.api';
+import { getUserById, setUserProfileImg } from '../../../entities/user/api/user.api';
 
 
 import learning from '../../../assets/imgs/learning.jfif';
@@ -29,10 +29,9 @@ import {useModals} from "../../../hooks/useModals";
 
 const UserPage = observer(() => {
     const userContext = useContext(Context);
-    const [program, setProgram] = useState<any>({});
-    const [programs, setPrograms] = useState<any[]>([]);
-    const [loading, setLoading] = useState(false);
-    const [progress, setProgress] = useState<number>(0);
+    const userStore = userContext.user;
+    const userId = userStore.user.id;
+    const programs = userStore.user.programs ?? [];
     const [unreadMessages, setUnreadMessages] = useState<number | null>(null);
     const [alertLoading, setAlertLoading] = useState(false);
     const { openModal } = useModals();
@@ -41,29 +40,35 @@ const UserPage = observer(() => {
 
 
     useEffect(() => {
-        const user = userContext.user.user;
+        if (!userId) return;
 
-        if (!user) {
-            setLoading(false);
-            return;
+        let request: AbortController | undefined;
+
+        async function refreshPrograms() {
+            request?.abort();
+            const controller = new AbortController();
+            request = controller;
+
+            try {
+                const profile = await getUserById(userId, controller.signal);
+                if (!controller.signal.aborted && userStore.user.id === userId) {
+                    userStore.setUser({ ...userStore.user, programs: profile.programs ?? [] });
+                }
+            } catch (error) {
+                if (!controller.signal.aborted) {
+                    console.error("Не удалось обновить список программ", error);
+                }
+            }
         }
 
-        const programs = user.programs;
+        void refreshPrograms();
+        window.addEventListener("focus", refreshPrograms);
 
-        if (!programs || programs.length === 0) {
-            setProgram(null);
-            setProgress(0);
-            setLoading(true);
-            return;
-        }
-
-
-
-        setPrograms(programs);
-
-
-        setLoading(true);
-    }, [userContext.user.user]);
+        return () => {
+            request?.abort();
+            window.removeEventListener("focus", refreshPrograms);
+        };
+    }, [userId, userStore]);
 
     useEffect(() => {
         if (!socket) return
@@ -153,7 +158,7 @@ const UserPage = observer(() => {
     };
 
     return (
-        <UserContainer loading={loading} skeleton={<UserPageSkeleton/>}>
+        <UserContainer loading={Boolean(userId)} skeleton={<UserPageSkeleton/>}>
             <LoadingAlert show={alertLoading} text="Загружаем картинку профиля..." />
 
             <div className="flex flex-col md:flex-row md:items-center md:justify-between">
@@ -453,19 +458,6 @@ const UserPage = observer(() => {
 
                 </div>
             </div>
-
-
-
-            {
-                progress === 100 &&
-                    <div className="flex justify-end mt-5">
-                        <div className="w-[70%]">
-                            <div className="text-xl font-semibold">Поздравляем!</div>
-                            <div className="text-lg mt-2">Вы справились со всеми тестами программы. Документы об образовании будут выданы согласно выбранному Вами способу!</div>
-                        </div>
-                    </div>
-
-            }
 
         </UserContainer>
     )

@@ -43,8 +43,8 @@ export const checkForgotPassword = async (
 
 // ---------- Listeners ----------
 
-export const getUserById = async (userId: number) => {
-    const { data } = await $authHost.get(`api/user/listeners/${userId}`);
+export const getUserById = async (userId: number, signal?: AbortSignal) => {
+    const { data } = await $authHost.get(`api/user/listeners/${userId}`, { signal });
     return data;
 };
 
