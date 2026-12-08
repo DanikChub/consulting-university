@@ -2,132 +2,10 @@ const sequelize = require('../db');
 const {DataTypes, Op} = require('sequelize');
 const path = require('path');
 const fs = require('fs');
-const {sendCompletionEmail} = require("../services/mail.service");
 
 
 const STATIC_DIR = path.resolve(__dirname, '..', 'static');
 if (!fs.existsSync(STATIC_DIR)) fs.mkdirSync(STATIC_DIR, { recursive: true });
-
-async function generateCertificateNumber() {
-    const year = new Date().getFullYear();
-
-    const countThisYear = await Certificate.count({
-        where: {
-            createdAt: {
-                [Op.gte]: new Date(`${year}-01-01`),
-                [Op.lt]: new Date(`${year + 1}-01-01`)
-            }
-        }
-    });
-
-    const sequence = String(countThisYear + 1).padStart(6, '0');
-
-    return `DP-${year}-${sequence}`;
-}
-
-
-function calculateProgramProgress(program, userProgressMap, enrollmentId) {
-    const byContent = {}
-    let totalCount = 0
-    let completedCount = 0
-
-    program.themes.forEach(theme => {
-
-
-        // пункты
-        theme.puncts.forEach(punct => {
-
-
-            // тесты пункта
-            punct.tests.forEach(test => {
-                const key = `test-${test.id}`
-                const progress = userProgressMap[key] || {
-                    id: 0,
-                    enrollmentId,
-                    contentType: 'test',
-                    contentId: test.id,
-                    status: 'not_started'
-                }
-
-                byContent[key] = progress
-                totalCount++
-
-                if (progress.status === 'completed') completedCount++
-            })
-        })
-    })
-
-    const percent = totalCount
-        ? Math.round((completedCount / totalCount) * 100)
-        : 0
-
-    return { byContent, percent }
-}
-
-async function recalculateEnrollmentProgress(enrollmentId) {
-
-    // получаем всё, что относится к enrollment
-    const userProgressItems = await UserContentProgress.findAll({
-        where: { enrollmentId },
-        raw: true
-    })
-
-    const enrollment = await Enrollment.findByPk(enrollmentId)
-    if (!enrollment) return
-
-    const program = await Program.findOne({
-        where: { id: enrollment.programId },
-        include: [
-            {
-                model: Theme,
-                include: [
-                    { model: File },
-                    {
-                        model: Punct,
-                        include: [
-                            { model: File },
-                            { model: Test }
-                        ]
-                    }
-                ]
-            }
-        ]
-    })
-
-    const userProgressMap = {}
-    userProgressItems.forEach(item => {
-        const key = `${item.contentType}-${item.contentId}`
-        userProgressMap[key] = item
-    })
-
-    const { percent } =
-        calculateProgramProgress(program, userProgressMap, enrollmentId)
-
-    enrollment.progress_percent = percent
-    if (enrollment.progress_percent == 100 && enrollment.status != 'completed') {
-        sendCompletionEmail('chabanovdan@gmail.com', 'Даниил Чабанов', 'Тестовая программа потом доделаю')
-        enrollment.status = 'completed';
-        await Event.create({
-            event_text: 'Пользователь завершил обучение',
-            name: program.title,
-            event_id: program.id,
-            type: 'program'
-        });
-        const number = await generateCertificateNumber();
-
-        await Certificate.create({
-            enrollmentId: enrollment.id,
-            certificate_number: number,
-            issued_at: new Date()
-        });
-        enrollment.completed_at = new Date();
-    } else {
-        enrollment.status = 'active';
-    }
-    await enrollment.save()
-
-    return percent
-}
 
 async function reorderAfterDelete(Model, parentId, parentKey, deletedIndex) {
     if (!parentId || deletedIndex === undefined) return;
@@ -539,12 +417,6 @@ const UserContentProgress = sequelize.define('user_content_progress', {
         type: DataTypes.DATE,
     },
 });
-
-UserContentProgress.addHook('afterSave', async (progress, options) => {
-
-
-    await recalculateEnrollmentProgress(progress.enrollmentId)
-})
 
 const PracticalWork = sequelize.define('practical_work', {
     id: {type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true},

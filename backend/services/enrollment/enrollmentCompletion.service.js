@@ -1,354 +1,170 @@
-const { Op } = require("sequelize");
-
+const { QueryTypes } = require("sequelize");
 const sequelize = require("../../db");
+const ApiError = require("../../error/ApiError");
 const {
-    Program,
-    Theme,
-    Punct,
-    File,
-    Test,
-    User,
-    UserContentProgress,
-    Enrollment,
-    Certificate,
-    Event,
+    Program, Theme, Punct, Test, User, UserContentProgress, Enrollment, Certificate, Event,
 } = require("../../models/models");
-
 const { sendCompletionEmail } = require("../mail.service");
 
-class EnrollmentCompletionService {
-    async generateCertificateNumber(programType) {
-        const year = new Date().getFullYear();
+async function lockEnrollment(enrollmentId, transaction) {
+    const enrollment = await Enrollment.findByPk(enrollmentId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+    });
 
-        const prefix = programType === "professional_retraining"
-            ? `КС/ПП-${year}`
-            : `КС/ПК-${year}`;
-
-        const countThisYear = await Certificate.count({
-            where: {
-                certificate_number: {
-                    [Op.like]: `${prefix}-%`
-                }
-            }
-        });
-
-        const sequence = String(countThisYear + 1).padStart(4, "0");
-
-        return `${prefix}-${sequence}`;
+    if (!enrollment) {
+        throw ApiError.notFound("Доступ к программе не найден");
     }
 
-    calculateProgramProgress(program, userProgressMap, enrollmentId) {
-        const byContent = {};
-        let totalCount = 0;
-        let completedCount = 0;
-
-        program.themes.forEach(theme => {
-            theme.puncts.forEach(punct => {
-                punct.tests.forEach(test => {
-                    const key = `test-${test.id}`;
-
-                    const progress = userProgressMap[key] || {
-                        id: 0,
-                        enrollmentId,
-                        contentType: "test",
-                        contentId: test.id,
-                        status: "not_started",
-                    };
-
-                    byContent[key] = progress;
-                    totalCount++;
-
-                    if (progress.status === "completed") {
-                        completedCount++;
-                    }
-                });
-            });
-        });
-
-        const percent = totalCount
-            ? Math.round((completedCount / totalCount) * 100)
-            : 0;
-
-        return {
-            byContent,
-            percent,
-            totalCount,
-            completedCount,
-        };
-    }
-
-    async recalculateAndComplete(enrollmentId) {
-        let completionEmailPayload = null;
-
-        const result = await sequelize.transaction(async transaction => {
-            const enrollment = await Enrollment.findByPk(enrollmentId, {
-                transaction,
-                lock: transaction.LOCK.UPDATE,
-                include: [
-                    {
-                        model: User,
-                        attributes: ["id", "name", "email", "organization"],
-                    },
-                ],
-            });
-
-            if (!enrollment) {
-                return null;
-            }
-
-            const userProgressItems = await UserContentProgress.findAll({
-                where: { enrollmentId },
-                raw: true,
-                transaction,
-            });
-
-            const program = await Program.findOne({
-                where: { id: enrollment.programId },
-                transaction,
-                include: [
-                    {
-                        model: Theme,
-                        include: [
-                            { model: File },
-                            {
-                                model: Punct,
-                                include: [{ model: File }, { model: Test }],
-                            },
-                        ],
-                    },
-                ],
-            });
-
-            if (!program) {
-                return null;
-            }
-
-            const userProgressMap = {};
-
-            userProgressItems.forEach(item => {
-                const key = `${item.contentType}-${item.contentId}`;
-                userProgressMap[key] = item;
-            });
-
-            const { percent, totalCount, completedCount } =
-                this.calculateProgramProgress(
-                    program,
-                    userProgressMap,
-                    enrollment.id
-                );
-
-            const wasCompleted = enrollment.status === "completed";
-
-            enrollment.progress_percent = percent;
-
-            if (percent === 100 && !wasCompleted) {
-                enrollment.status = "completed";
-                enrollment.completed_at = new Date();
-
-                await enrollment.save({ transaction });
-
-                const [certificate, created] = await this.findOrCreateCertificate({
-                    enrollment,
-                    transaction,
-                });
-
-                await Event.create(
-                    {
-                        event_text: "Пользователь завершил обучение",
-                        name: program.title,
-                        event_id: program.id,
-                        type: "program",
-                        organization: enrollment.user?.organization,
-                    },
-                    { transaction }
-                );
-
-                completionEmailPayload = {
-                    email: enrollment.user?.email,
-                    name: enrollment.user?.name,
-                    programTitle: program.title,
-                    certificateNumber: certificate.certificate_number,
-                    certificateCreated: created,
-                };
-
-                return {
-                    completedNow: true,
-                    percent,
-                    totalCount,
-                    completedCount,
-                    enrollment,
-                    certificate,
-                };
-            }
-
-            if (percent < 100 && enrollment.status !== "completed") {
-                enrollment.status = "active";
-            }
-
-            await enrollment.save({ transaction });
-
-            return {
-                completedNow: false,
-                percent,
-                totalCount,
-                completedCount,
-                enrollment,
-                certificate: null,
-            };
-        });
-
-        if (completionEmailPayload?.email) {
-            try {
-                await sendCompletionEmail(
-                    completionEmailPayload.email,
-                    completionEmailPayload.name || "Слушатель",
-                    completionEmailPayload.programTitle
-                );
-            } catch (e) {
-                console.error("Completion email send failed:", e);
-            }
-        }
-
-        return result;
-    }
-
-    async findOrCreateCertificate({ enrollment, transaction }) {
-        const existing = await Certificate.findOne({
-            where: { enrollmentId: enrollment.id },
-            transaction,
-            lock: transaction.LOCK.UPDATE,
-        });
-
-        if (existing) {
-            return [existing, false];
-        }
-
-        const fullEnrollment = await Enrollment.findByPk(enrollment.id, {
-            include: [Program]
-        });
-
-        if (!fullEnrollment) {
-            const error = new Error("Enrollment not found");
-            error.status = 404;
-            throw error;
-        }
-
-        if (!fullEnrollment.program) {
-            const error = new Error("Program not found for enrollment");
-            error.status = 404;
-            throw error;
-        }
-
-        const program = fullEnrollment.program;
-
-        const certificateNumber = await this.generateCertificateNumber(
-            program.program_type
-        );
-        const certificate = await Certificate.create(
-            {
-                enrollmentId: enrollment.id,
-                certificate_number: certificateNumber,
-                status: "pending_contact",
-                issued_at: new Date(),
-            },
-            { transaction }
-        );
-
-        return [certificate, true];
-    }
-
-    async completeEnrollment(enrollmentId) {
-        try {
-            let completionEmailPayload = null;
-
-            const result = await sequelize.transaction(async transaction => {
-                console.log(Enrollment)
-                const enrollment = await Enrollment.findByPk(enrollmentId, {
-                    transaction,
-                    lock: transaction.LOCK.UPDATE,
-                });
-
-                if (!enrollment) {
-                    return null;
-                }
-
-                const user = await User.findByPk(enrollment.userId, {
-                    transaction,
-                    attributes: ["id", "name", "email", "organization"],
-                });
-
-                const program = await Program.findByPk(enrollment.programId, {
-                    transaction,
-                    attributes: ["id", "title"],
-                });
-
-                const wasCompleted = enrollment.status === "completed";
-
-                user.graduation_date = new Date();
-
-
-                enrollment.status = "completed";
-                enrollment.progress_percent = 100;
-                enrollment.completed_at = enrollment.completed_at || new Date();
-
-
-                await user.save({ transaction });
-                await enrollment.save({ transaction });
-
-                const [certificate, created] = await this.findOrCreateCertificate({
-                    enrollment,
-                    transaction,
-                });
-
-                if (!wasCompleted) {
-                    await Event.create(
-                        {
-                            event_text: "Пользователь завершил обучение",
-                            name: program?.title || "Программа",
-                            event_id: enrollment.programId,
-                            type: "program",
-                            organization: user?.organization || null,
-                        },
-                        { transaction }
-                    );
-
-                    completionEmailPayload = {
-                        email: user?.email,
-                        name: user?.name,
-                        programTitle: program?.title || "Программа",
-                        certificateNumber: certificate.certificate_number,
-                        certificateCreated: created,
-                    };
-                }
-
-                return {
-                    message: wasCompleted
-                        ? "Обучение уже было завершено"
-                        : "Обучение завершено",
-                    completedNow: !wasCompleted,
-                    enrollment,
-                    certificate,
-                };
-            });
-
-            if (completionEmailPayload?.email) {
-                try {
-                    await sendCompletionEmail(
-                        completionEmailPayload.email,
-                        completionEmailPayload.name || "Слушатель",
-                        completionEmailPayload.programTitle
-                    );
-                } catch (e) {
-                    console.error("Completion email send failed:", e);
-                }
-            }
-
-            return result;
-        } catch(e) {
-            console.log(e)
-        }
-
-    }
+    return enrollment;
 }
 
-module.exports = new EnrollmentCompletionService();
+async function ensureCertificate(enrollment, program, transaction, status) {
+    const existing = await Certificate.findOne({
+        where: { enrollmentId: enrollment.id },
+        transaction,
+    });
+
+    if (existing) return existing;
+
+    // All certificate creation paths take this lock before allocating a number.
+    // Enrollment row locks only serialize requests for the same enrollment.
+    await sequelize.query('LOCK TABLE "certificates" IN SHARE ROW EXCLUSIVE MODE', { transaction });
+
+    const type = program.program_type === "ПП" ? "ПП" : "ПК";
+    const prefix = `КС/${type}-${new Date().getFullYear()}-`;
+    const [{ last_number }] = await sequelize.query(
+        `SELECT COALESCE(MAX(substring(certificate_number FROM '[0-9]+$')::numeric), 0)::text AS last_number
+         FROM certificates
+         WHERE certificate_number ~ :pattern`,
+        { replacements: { pattern: `^${prefix}[0-9]+$` }, type: QueryTypes.SELECT, transaction }
+    );
+    const sequence = String(BigInt(last_number) + 1n).padStart(4, "0");
+
+    return Certificate.create({
+        enrollmentId: enrollment.id,
+        certificate_number: prefix + sequence,
+        status,
+    }, { transaction });
+}
+
+async function complete(enrollment, program, transaction) {
+    const completedNow = enrollment.status !== "completed";
+    const certificate = await ensureCertificate(enrollment, program, transaction, "waiting_issue_date");
+    const user = await User.findByPk(enrollment.userId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!user) throw ApiError.notFound("Слушатель не найден");
+
+    enrollment.status = "completed";
+    enrollment.progress_percent = 100;
+    enrollment.completed_at ||= new Date();
+    await enrollment.save({ transaction });
+
+    if (completedNow || !user.graduation_date) {
+        user.graduation_date = enrollment.completed_at;
+        await user.save({ transaction });
+    }
+
+    if (completedNow) {
+        await Event.create({
+            event_text: "Пользователь завершил обучение",
+            name: user.name,
+            event_id: user.id,
+            type: "user",
+            organization: user.organization,
+        }, { transaction });
+    }
+
+    return {
+        message: completedNow ? "Обучение завершено" : "Обучение уже было завершено",
+        completedNow,
+        enrollment,
+        certificate,
+        notification: completedNow && user.email
+            ? { email: user.email, name: user.name, programTitle: program.title }
+            : null,
+    };
+}
+
+async function recalculateEnrollmentProgress(enrollment, transaction) {
+    const program = await Program.findByPk(enrollment.programId, {
+        transaction,
+        include: [
+            {
+                model: Theme,
+                include: [{
+                    model: Punct,
+                    include: [{ model: Test, where: { status: "published" }, required: false }],
+                }],
+            },
+            { model: Test, where: { status: "published" }, required: false },
+        ],
+    });
+
+    if (!program) throw ApiError.notFound("Программа не найдена");
+
+    if (enrollment.status === "completed") {
+        return complete(enrollment, program, transaction);
+    }
+
+    if (enrollment.status !== "active") {
+        return { enrollment, completedNow: false };
+    }
+
+    const requiredTests = new Set(
+        program.themes.flatMap(theme => theme.puncts.flatMap(punct => punct.tests.map(test => test.id)))
+    );
+    if (program.test) requiredTests.add(program.test.id);
+
+    const passedTests = await UserContentProgress.findAll({
+        where: { enrollmentId: enrollment.id, contentType: "test", status: "completed" },
+        attributes: ["contentId"],
+        transaction,
+    });
+    const passedIds = new Set(passedTests.map(progress => progress.contentId));
+    const passedCount = [...requiredTests].filter(id => passedIds.has(id)).length;
+
+    if (requiredTests.size > 0 && passedCount === requiredTests.size) {
+        return complete(enrollment, program, transaction);
+    }
+
+    enrollment.progress_percent = requiredTests.size > 0
+        ? Math.min(99, Math.round(passedCount / requiredTests.size * 100))
+        : 0;
+    await enrollment.save({ transaction });
+
+    return { enrollment, completedNow: false };
+}
+
+function notifyCompletion(notification) {
+    if (!notification) return;
+
+    const { email, name, programTitle } = notification;
+    void sendCompletionEmail(email, name || "Слушатель", programTitle)
+        .catch(error => console.error("Completion email send failed:", error));
+}
+
+async function completeEnrollment(enrollmentId) {
+    const { notification, ...result } = await sequelize.transaction(async transaction => {
+        const enrollment = await lockEnrollment(enrollmentId, transaction);
+        const program = await Program.findByPk(enrollment.programId, { transaction });
+
+        if (!program) throw ApiError.notFound("Программа не найдена");
+
+        return complete(enrollment, program, transaction);
+    });
+
+    notifyCompletion(notification);
+    return result;
+}
+
+module.exports = {
+    completeEnrollment,
+    ensureCertificate,
+    lockEnrollment,
+    notifyCompletion,
+    recalculateEnrollmentProgress,
+};

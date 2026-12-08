@@ -2,6 +2,7 @@ const Router = require('express');
 const router = new Router();
 
 const TestController = require('../controllers/testController')
+const auth = require('../middleware/authMiddleware');
 const checkRole = require('../middleware/checkRoleMiddleware')
 
 router.post('/:testId/publish', TestController.publishTest)
@@ -18,7 +19,7 @@ router.post('/answer', checkRole('ADMIN'), TestController.createAnswer); // со
 router.patch('/answer/:answerId', checkRole('ADMIN'), TestController.updateAnswerFields); // обновление ответа
 router.delete('/answer/:answerId', checkRole('ADMIN'), TestController.deleteAnswer); // удаление ответа
 
-router.post('/:testId/attempts', TestController.submitTestAttempt); // пользователь отправляет попытку
+router.post('/:testId/attempts', auth, TestController.submitTestAttempt); // пользователь отправляет попытку
 router.get('/:testId/attempts', TestController.getAllAttempts); // список всех попыток пользователя по тесту
 router.get('/attempt/:attemptId', TestController.getAttemptById);   // получение конкретной попытки с разбором
 

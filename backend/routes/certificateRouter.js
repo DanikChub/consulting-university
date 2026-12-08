@@ -1,12 +1,13 @@
 const Router = require('express');
 const router = new Router();
+const checkRole = require('../middleware/checkRoleMiddleware');
 const certificateController = require('../controllers/certificate.controller');
 
 // CRUD
 
 
 
-router.post('/', certificateController.createCertificate);
+router.post('/', checkRole('ADMIN'), certificateController.createCertificate);
 router.get('/', certificateController.getAllCertificates);
 router.get('/user/:userId', certificateController.getCertificatesByUserId);
 router.get('/:id', certificateController.getOneCertificate);

@@ -2,7 +2,6 @@ const {
     Test, 
     Question,
     Answer,
-    UserContentProgress,
     TestAttemptAnswer,
     TestAttempt,
     TestQuestionLink,
@@ -10,6 +9,7 @@ const {
     Punct
 } = require("../models/models");
 const sequelize = require('../db');
+const submitTestAttempt = require('../services/enrollment/submitTestAttempt.service');
 const ApiError = require('../error/ApiError');
 const { Op } = require('sequelize');
 
@@ -539,134 +539,20 @@ class TestController {
         }
     }
 
-    async submitTestAttempt(req, res) {
+    async submitTestAttempt(req, res, next) {
         try {
             const { testId } = req.params;
             const { enrollmentId, answers } = req.body;
-
-            const test = await Test.findByPk(testId, {
-                include: [
-                    {
-                        model: Question,
-                        as: 'questions',
-                        include: [Answer],
-                    },
-                    {
-                        model: Question,
-                        as: 'finalQuestions',
-                        include: [Answer],
-                    }
-                ]
-            });
-
-            if (!test) {
-                return res.status(404).json({ message: 'Тест недоступен' });
+            if (!Number.isInteger(enrollmentId) || enrollmentId <= 0 || !Array.isArray(answers)) {
+                return next(ApiError.badRequest("Некорректные данные попытки"));
             }
 
-            // ✅ универсальный источник вопросов
-            const questions = test.questions?.length
-                ? test.questions
-                : test.finalQuestions || [];
-
-            if (!questions.length) {
-                return res.status(400).json({ message: 'В тесте нет вопросов' });
-            }
-
-            // номер попытки
-            const lastAttempt = await TestAttempt.max('attempt_number', {
-                where: { enrollmentId, testId }
-            });
-
-            const attemptNumber = (lastAttempt ?? 0) + 1;
-
-            const attempt = await TestAttempt.create({
-                enrollmentId,
-                testId,
-                attempt_number: attemptNumber,
-                started_at: new Date()
-            });
-
-            let correctCount = 0;
-
-            for (const question of questions) {
-                const userAnswer = answers.find(a => a.questionId === question.id);
-
-                const correctAnswers = question.answers
-                    .filter(a => a.is_correct)
-                    .map(a => a.id)
-                    .sort((a, b) => a - b);
-
-                const selected = (userAnswer?.selected_answer_ids || [])
-                    .sort((a, b) => a - b);
-
-                const isCorrect =
-                    JSON.stringify(correctAnswers) === JSON.stringify(selected);
-
-                if (isCorrect) correctCount++;
-
-                await TestAttemptAnswer.create({
-                    testAttemptId: attempt.id,
-                    questionId: question.id,
-                    selected_answers: selected,
-                    is_correct: isCorrect
-                });
-            }
-
-            // ✅ защита от NaN
-            const score = questions.length
-                ? Math.round((correctCount / questions.length) * 100)
-                : 0;
-
-            const passed = score >= 70;
-
-            attempt.score = score;
-            attempt.passed = passed;
-            attempt.finished_at = new Date();
-
-            await attempt.save();
-
-            // 🔥 обновляем прогресс
-            let progress = await UserContentProgress.findOne({
-                where: {
-                    enrollmentId,
-                    contentType: 'test',
-                    contentId: testId
-                }
-            });
-
-            if (!progress) {
-                progress = await UserContentProgress.create({
-                    enrollmentId,
-                    contentType: 'test',
-                    contentId: testId,
-                    status: passed ? 'completed' : 'failed',
-                    score,
-                    completedAt: passed ? new Date() : null
-                });
-            } else {
-                if (score > (progress.score ?? 0)) {
-                    progress.status = passed ? 'completed' : 'failed';
-                    progress.score = score;
-
-                    if (passed) {
-                        progress.completedAt = new Date();
-                    }
-
-                    await progress.save();
-                } else {
-                    console.log(`Попытка ${score} хуже или равна предыдущей ${progress.score}, прогресс не меняем`);
-                }
-            }
-
-            return res.json({
-                attemptId: attempt.id,
-                score,
-                status: attempt.status
-            });
-
+            const result = await submitTestAttempt({ testId, enrollmentId, userId: req.user.id, answers });
+            return res.json(result);
         } catch (e) {
-            console.error(e);
-            return res.status(500).json({ message: 'Ошибка при отправке теста' });
+            if (e instanceof ApiError) return next(e);
+            console.error("submitTestAttempt error:", e);
+            return next(ApiError.internal("Ошибка при отправке теста"));
         }
     }
 

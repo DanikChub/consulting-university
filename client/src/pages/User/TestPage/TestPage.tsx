@@ -28,6 +28,7 @@ const TestPage: React.FC = () => {
     const [timeLeft, setTimeLeft] = useState<number | null>(null);
     const [initialTime, setInitialTime] = useState<number | null>(null);
     const [submitting, setSubmitting] = useState(false);
+    const [submitError, setSubmitError] = useState(false);
 
     const { openModal } = useModals();
     const timerRef = useRef<NodeJS.Timeout | null>(null);
@@ -90,6 +91,7 @@ const TestPage: React.FC = () => {
     const finishTest = async () => {
         if (!test || submitting) return;
         setSubmitting(true);
+        setSubmitError(false);
 
         if (timerRef.current) clearInterval(timerRef.current);
 
@@ -104,9 +106,11 @@ const TestPage: React.FC = () => {
                 answers: answersPayload,
             });
 
+            if (result.enrollment) userContext.user.updateEnrollmentSummary(result.enrollment);
             navigate(`${FINISH_TEST_ROUTE}?attempt_id=${result.attemptId}`);
         } catch (err) {
             console.error('Ошибка при отправке теста', err);
+            setSubmitError(true);
         } finally {
             setSubmitting(false);
         }
@@ -253,6 +257,15 @@ const TestPage: React.FC = () => {
                             </label>
                         ))}
                     </div>
+                </div>
+            )}
+
+            {submitError && (
+                <div role="alert" className="mt-6 flex items-center gap-3 text-red-700">
+                    <span>Не удалось сохранить результат теста.</span>
+                    <button type="button" className="font-semibold underline" onClick={finishTest}>
+                        Отправить повторно
+                    </button>
                 </div>
             )}
 

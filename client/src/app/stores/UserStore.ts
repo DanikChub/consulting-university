@@ -1,12 +1,18 @@
 import { makeAutoObservable, runInAction } from "mobx";
 import type { ProgramProgress } from "../entities/progress/model/type";
 
+interface EnrollmentSummary {
+    id: number;
+    status: string;
+    progress_percent: number;
+}
+
 interface User {
     id: number;
     name?: string;
     email?: string;
     img?: string;
-    // другие поля пользователя
+    programs?: Array<{ id: number; enrollment?: EnrollmentSummary }>;
 }
 
 export default class UserStore {
@@ -35,6 +41,18 @@ export default class UserStore {
 
     setUser(user: User) {
         this._user = user;
+    }
+
+    updateEnrollmentSummary(enrollment: EnrollmentSummary) {
+        const user = this.user;
+        if (!user.programs) return;
+
+        this.setUser({
+            ...user,
+            programs: user.programs.map(program => program.enrollment?.id === enrollment.id
+                ? { ...program, enrollment: { ...program.enrollment, ...enrollment } }
+                : program),
+        });
     }
 
     setUserImage(img: string) {

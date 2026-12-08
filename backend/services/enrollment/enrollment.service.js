@@ -1,3 +1,4 @@
+const sequelize = require("../../db");
 const ApiError = require("../../error/ApiError");
 const { Enrollment, User, Program } = require("../../models/models");
 const enrollmentCompletionService = require("./enrollmentCompletion.service");
@@ -107,26 +108,18 @@ class EnrollmentService {
             throw ApiError.badRequest("Некорректный статус");
         }
 
-        const enrollment = await Enrollment.findByPk(enrollmentId);
-
-        if (!enrollment) {
-            throw ApiError.notFound("Доступ к программе не найден");
-        }
-
-        enrollment.status = status;
-
         if (status === "completed") {
             return enrollmentCompletionService.completeEnrollment(enrollmentId);
-        } else {
-            enrollment.completed_at = null;
         }
 
-        await enrollment.save();
+        return sequelize.transaction(async transaction => {
+            const enrollment = await enrollmentCompletionService.lockEnrollment(enrollmentId, transaction);
+            enrollment.status = status;
+            enrollment.completed_at = null;
+            await enrollment.save({ transaction });
 
-        return {
-            message: "Статус доступа обновлен",
-            enrollment,
-        };
+            return { message: "Статус доступа обновлен", enrollment };
+        });
     }
 
     async updateEnrollmentProgress({ enrollmentId, progress_percent }) {
@@ -136,29 +129,21 @@ class EnrollmentService {
             throw ApiError.badRequest("Прогресс должен быть от 0 до 100");
         }
 
-        const enrollment = await Enrollment.findByPk(enrollmentId);
-
-        if (!enrollment) {
-            throw ApiError.notFound("Доступ к программе не найден");
-        }
-
-        enrollment.progress_percent = progress;
-
         if (progress === 100) {
             return enrollmentCompletionService.completeEnrollment(enrollmentId);
         }
 
-        if (progress < 100 && enrollment.status === "completed") {
-            enrollment.status = "active";
-            enrollment.completed_at = null;
-        }
+        return sequelize.transaction(async transaction => {
+            const enrollment = await enrollmentCompletionService.lockEnrollment(enrollmentId, transaction);
+            enrollment.progress_percent = progress;
+            if (enrollment.status === "completed") {
+                enrollment.status = "active";
+                enrollment.completed_at = null;
+            }
 
-        await enrollment.save();
-
-        return {
-            message: "Прогресс обновлен",
-            enrollment,
-        };
+            await enrollment.save({ transaction });
+            return { message: "Прогресс обновлен", enrollment };
+        });
     }
 
     async archiveEnrollment(enrollmentId) {

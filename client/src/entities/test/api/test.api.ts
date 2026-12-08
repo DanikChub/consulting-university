@@ -142,6 +142,11 @@ interface submitPromiseDTO {
     attemptId: number
     score: number
     status: string
+    enrollment?: {
+        id: number
+        status: string
+        progress_percent: number
+    }
 }
 
 

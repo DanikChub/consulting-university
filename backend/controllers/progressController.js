@@ -12,7 +12,11 @@ class progressController {
         try {
             const { enrollmentId, contentType, contentId, status, score } = req.body
 
-            if (!enrollmentId || !contentType || !contentId || !status) {
+            if (contentType !== "file") {
+                return next(ApiError.badRequest("Прогресс теста сохраняется при отправке попытки"))
+            }
+
+            if (!enrollmentId || !contentId || !status) {
                 return next(ApiError.badRequest('Недостаточно данных'))
             }
 

@@ -1,8 +1,6 @@
 const path = require("path");
 const fs = require("fs");
 const { Op } = require("sequelize");
-const { sendCompletionEmail } = require("../services/mail.service");
-const createEnrollmentProgressService = require("../services/enrollment/enrollmentProgress.service");
 const STATIC_DIR = path.resolve(__dirname, "..", "static");
 
 if (!fs.existsSync(STATIC_DIR)) {
@@ -10,18 +8,12 @@ if (!fs.existsSync(STATIC_DIR)) {
 }
 
 module.exports = (models) => {
-    const enrollmentProgressService = createEnrollmentProgressService(models);
-
     const {
         Program,
         Theme,
         Punct,
         File,
         Test,
-        UserContentProgress,
-        Enrollment,
-        Certificate,
-        Event,
     } = models;
 
 
@@ -144,12 +136,6 @@ module.exports = (models) => {
         const parentKey = file.punctId ? "punctId" : "themeId";
 
         await reorderAfterDelete(File, parentId, parentKey, file.order_index);
-    });
-
-    UserContentProgress.addHook("afterSave", async (progress) => {
-        await enrollmentProgressService.recalculateEnrollmentProgress(
-            progress.enrollmentId
-        );
     });
 
     Theme.addHook("afterCreate", async (theme) => {

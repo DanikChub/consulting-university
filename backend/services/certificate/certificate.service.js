@@ -1,27 +1,10 @@
-const { Certificate, Enrollment, User, Program } = require('../../models/models.old');
-const { Op } = require('sequelize');
+const { Certificate, Enrollment, User, Program } = require("../../models/models");
+const sequelize = require("../../db");
+const ApiError = require("../../error/ApiError");
+const { lockEnrollment, ensureCertificate } = require("../enrollment/enrollmentCompletion.service");
 const { sendDiplomaTrackingEmail } = require("../mail.service");
 
 class CertificateService {
-    async generateCertificateNumber(programType) {
-        const year = new Date().getFullYear();
-
-        const prefix = programType === "professional_retraining"
-            ? `КС/ПП-${year}`
-            : `КС/ПК-${year}`;
-
-        const countThisYear = await Certificate.count({
-            where: {
-                certificate_number: {
-                    [Op.like]: `${prefix}-%`
-                }
-            }
-        });
-
-        const sequence = String(countThisYear + 1).padStart(4, "0");
-
-        return `${prefix}-${sequence}`;
-    }
     getInclude() {
         return [
             {
@@ -32,41 +15,13 @@ class CertificateService {
     }
 
     async createCertificate(enrollmentId) {
-        const existing = await Certificate.findOne({
-            where: { enrollmentId }
-        });
+        return sequelize.transaction(async transaction => {
+            const enrollment = await lockEnrollment(enrollmentId, transaction);
+            const program = await Program.findByPk(enrollment.programId, { transaction });
 
-        if (existing) {
-            const error = new Error("Certificate already exists");
-            error.status = 400;
-            throw error;
-        }
+            if (!program) throw ApiError.notFound("Программа не найдена");
 
-        const enrollment = await Enrollment.findByPk(enrollmentId, {
-            include: [Program]
-        });
-
-        if (!enrollment) {
-            const error = new Error("Enrollment not found");
-            error.status = 404;
-            throw error;
-        }
-
-        if (!enrollment.program) {
-            const error = new Error("Program not found for enrollment");
-            error.status = 404;
-            throw error;
-        }
-
-        const program = enrollment.program;
-
-        const certificateNumber = await this.generateCertificateNumber(
-            program.program_type
-        );
-
-        return Certificate.create({
-            enrollmentId,
-            certificate_number: certificateNumber
+            return ensureCertificate(enrollment, program, transaction, "pending_contact");
         });
     }
 
