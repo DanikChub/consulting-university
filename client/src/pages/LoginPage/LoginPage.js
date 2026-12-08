@@ -74,7 +74,7 @@ const LoginPage = () => {
                 to={FORGOT_PASSWORD_ROUTE + '?login=' + inputLogin}
                 className="mt-[20px] block"
             >
-                Забыл пароль
+                Забыли пароль
             </Link>
         </div>
     );
