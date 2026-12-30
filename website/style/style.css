@@ -318,6 +318,18 @@ a:hover {
 
 
 
+.training_programs_note {
+    margin: 25px 0 0;
+    text-align: center;
+    line-height: 1.5;
+    color: #2C3E50;
+    text-wrap: balance;
+}
+
+.training_programs_note + .send_application_bitrix {
+    margin-top: 25px;
+}
+
 .training_programs_title {
     display: block;
     margin-top: 93px;
